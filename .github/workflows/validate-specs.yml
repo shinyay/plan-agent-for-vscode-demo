@@ -1,0 +1,71 @@
+name: validate-specs
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'specs/**'
+      - 'examples/**'
+      - 'templates/**'
+      - '.github/agents/**'
+      - 'scripts/validator/**'
+      - '.github/workflows/validate-specs.yml'
+  pull_request:
+    paths:
+      - 'specs/**'
+      - 'examples/**'
+      - 'templates/**'
+      - '.github/agents/**'
+      - 'scripts/validator/**'
+      - '.github/workflows/validate-specs.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: scripts/validator/go.mod
+          # Disable cache for fork PRs so a malicious fork can't poison the
+          # module cache used by later trusted-context workflows.
+          cache: ${{ github.event.pull_request.head.repo.full_name == github.repository || github.event_name == 'push' }}
+          cache-dependency-path: scripts/validator/go.sum
+
+      - name: Build validator
+        working-directory: scripts/validator
+        env:
+          GITHUB_TOKEN: ""
+        run: go build -o "$RUNNER_TEMP/validator" ./cmd/validator
+
+      - name: Validator unit tests
+        working-directory: scripts/validator
+        env:
+          GITHUB_TOKEN: ""
+        run: go test -race -count=1 ./...
+
+      - name: Manifest agreement (templates)
+        run: |
+          "$RUNNER_TEMP/validator" manifest-check --manifest scripts/validator/manifest.yml templates
+
+      - name: Lint agent files
+        run: |
+          "$RUNNER_TEMP/validator" agents-lint --manifest scripts/validator/manifest.yml .github/agents
+
+      - name: Validate examples
+        run: |
+          "$RUNNER_TEMP/validator" validate-all --manifest scripts/validator/manifest.yml --format human examples
+
+      - name: Validate specs (if any)
+        run: |
+          if [ -d specs ] && [ -n "$(find specs -name '*.md' -print -quit)" ]; then
+            "$RUNNER_TEMP/validator" validate-all --manifest scripts/validator/manifest.yml --format human specs
+          else
+            echo "No specs/ artifacts to validate."
+          fi
